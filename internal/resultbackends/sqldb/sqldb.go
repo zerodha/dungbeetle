@@ -263,8 +263,16 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 		switch typ {
 		case "INT2", "INT4", "INT8", "TINYINT", "SMALLINT", "INT", "MEDIUMINT", "BIGINT":
 			typ = "BIGINT"
-		case "FLOAT4", "FLOAT8", "DECIMAL", "FLOAT", "DOUBLE", "NUMERIC":
+		case "FLOAT4", "FLOAT8", "FLOAT", "DOUBLE":
 			typ = "DECIMAL"
+		case "DECIMAL", "NUMERIC":
+			typ = "DECIMAL"
+			// MySQL defaults to DECIMAL(10,0). Preserve valid source precision and scale.
+			if s.opt.DBType == dbTypeMysql {
+				if prec, scale, ok := colTypes[i].DecimalSize(); ok && prec >= 1 && prec <= 65 && scale >= 0 && scale <= 30 && scale <= prec {
+					typ = fmt.Sprintf("DECIMAL(%d,%d)", prec, scale)
+				}
+			}
 		case "TIMESTAMP", "DATETIME":
 			typ = "TIMESTAMP"
 		case "DATE":

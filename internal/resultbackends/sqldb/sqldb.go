@@ -281,9 +281,8 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 			if s.opt.DBType != dbTypePostgres {
 				typ = "TEXT"
 			}
-		case "VARCHAR":
-			typ = "VARCHAR(255)"
 		default:
+			// This includes VARCHAR as drivers don't always report its length.
 			typ = "TEXT"
 		}
 

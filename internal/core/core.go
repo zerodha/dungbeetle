@@ -348,21 +348,18 @@ func (co *Core) makeJob(j models.JobReq, taskName string) (tasqueue.Job, error) 
 		return tasqueue.Job{}, fmt.Errorf("unrecognized task: %s", taskName)
 	}
 
-	// Check if a job with the same ID is already running.
-	msg, err := co.q.GetJob(context.Background(), j.JobID)
-	if err != nil && !errors.Is(err, tasqueue.ErrNotFound) {
-		return tasqueue.Job{}, fmt.Errorf("error fetching job status (id='%s')", j.JobID)
-	}
+	if j.JobID != "" {
+		// Check if a job with the same ID is already running.
+		msg, err := co.q.GetJob(context.Background(), j.JobID)
+		if err != nil && !errors.Is(err, tasqueue.ErrNotFound) {
+			return tasqueue.Job{}, fmt.Errorf("error fetching job status (id='%s')", j.JobID)
+		}
 
-	if msg.Status == tasqueue.StatusProcessing || msg.Status == tasqueue.StatusRetrying {
-		return tasqueue.Job{}, fmt.Errorf("job '%s' is already running", j.JobID)
-	}
-
-	// If there's no job_id, we generate one. This is because
-	// the ID Machinery generates is not made available inside the
-	// actual task. So, we generate the ID and pass it as an argument
-	// to the task itself.
-	if j.JobID == "" {
+		if msg.Status == tasqueue.StatusProcessing || msg.Status == tasqueue.StatusRetrying {
+			return tasqueue.Job{}, fmt.Errorf("job '%s' is already running", j.JobID)
+		}
+	} else {
+		// Generate an ID when none is provided.
 		uid, err := uuid.NewV4()
 		if err != nil {
 			return tasqueue.Job{}, fmt.Errorf("error generating uuid: %v", err)

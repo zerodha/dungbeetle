@@ -263,8 +263,17 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 		switch typ {
 		case "INT2", "INT4", "INT8", "TINYINT", "SMALLINT", "INT", "MEDIUMINT", "BIGINT":
 			typ = "BIGINT"
-		case "FLOAT4", "FLOAT8", "FLOAT", "DOUBLE":
+		case "FLOAT4", "FLOAT":
 			typ = "DECIMAL"
+			if s.opt.DBType == dbTypeMysql {
+				// A bare DECIMAL has no fractional digits on MySQL.
+				typ = "FLOAT"
+			}
+		case "FLOAT8", "DOUBLE":
+			typ = "DECIMAL"
+			if s.opt.DBType == dbTypeMysql {
+				typ = "DOUBLE"
+			}
 		case "DECIMAL", "NUMERIC":
 			typ = "DECIMAL"
 			// MySQL defaults to DECIMAL(10,0). Preserve valid source precision and scale.

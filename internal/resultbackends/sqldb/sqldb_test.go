@@ -42,43 +42,59 @@ func TestRejectLongTableName(t *testing.T) {
 	}
 }
 
-// varcharConn is a stub driver connection whose queries return no rows and a single VARCHAR column.
-type varcharConn struct{ driver.Conn }
-
-func (c varcharConn) Connect(context.Context) (driver.Conn, error) { return c, nil }
-func (c varcharConn) Driver() driver.Driver                        { return nil }
-func (c varcharConn) Close() error                                 { return nil }
-func (c varcharConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
-	return varcharRows{}, nil
+// typeConn is a stub driver connection whose queries return no rows and a single column of the given type.
+type typeConn struct {
+	driver.Conn
+	typ string
 }
 
-type varcharRows struct{ driver.Rows }
+func (c typeConn) Connect(context.Context) (driver.Conn, error) { return c, nil }
+func (c typeConn) Driver() driver.Driver                        { return nil }
+func (c typeConn) Close() error                                 { return nil }
+func (c typeConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return typeRows{typ: c.typ}, nil
+}
 
-func (varcharRows) Columns() []string                     { return []string{"remarks"} }
-func (varcharRows) Close() error                          { return nil }
-func (varcharRows) ColumnTypeDatabaseTypeName(int) string { return "VARCHAR" }
+type typeRows struct {
+	driver.Rows
+	typ string
+}
 
-// VARCHAR columns can be longer than any fixed length picked for the results table.
-func TestVarcharColumnHasNoLengthLimit(t *testing.T) {
-	db := sql.OpenDB(varcharConn{})
-	defer db.Close()
+func (typeRows) Columns() []string                       { return []string{"value"} }
+func (typeRows) Close() error                            { return nil }
+func (r typeRows) ColumnTypeDatabaseTypeName(int) string { return r.typ }
 
-	rows, err := db.Query("SELECT remarks")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
+func TestColumnTypes(t *testing.T) {
+	for _, tc := range []struct{ db, typ, want string }{
+		// VARCHAR columns can be longer than any fixed length picked for the results table.
+		{dbTypePostgres, "VARCHAR", "TEXT"},
+		{dbTypeMysql, "VARCHAR", "TEXT"},
+		// MySQL rounds a bare DECIMAL to a whole number.
+		{dbTypePostgres, "FLOAT4", "DECIMAL"},
+		{dbTypePostgres, "FLOAT8", "DECIMAL"},
+		{dbTypePostgres, "FLOAT", "DECIMAL"},
+		{dbTypePostgres, "DOUBLE", "DECIMAL"},
+		{dbTypeMysql, "FLOAT4", "FLOAT"},
+		{dbTypeMysql, "FLOAT8", "DOUBLE"},
+		{dbTypeMysql, "FLOAT", "FLOAT"},
+		{dbTypeMysql, "DOUBLE", "DOUBLE"},
+	} {
+		db := sql.OpenDB(typeConn{typ: tc.typ})
+		rows, err := db.Query("SELECT value")
+		if err != nil {
+			t.Fatal(err)
+		}
+		colTypes, err := rows.ColumnTypes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+		db.Close()
 
-	colTypes, err := rows.ColumnTypes()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, dbType := range []string{dbTypePostgres, dbTypeMysql} {
-		s := &SqlDB{opt: Opt{DBType: dbType}}
-		got := s.createTableSchema([]string{"remarks"}, colTypes).createTable
-		if want := s.quoteIdentifier("remarks") + " TEXT"; !strings.Contains(got, want) {
-			t.Errorf("%s: got %q, want it to contain %q", dbType, got, want)
+		s := &SqlDB{opt: Opt{DBType: tc.db}}
+		got := s.createTableSchema([]string{"value"}, colTypes).createTable
+		if want := "(" + s.quoteIdentifier("value") + " " + tc.want + ")"; !strings.Contains(got, want) {
+			t.Errorf("%s %s: got %q, want it to contain %q", tc.db, tc.typ, got, want)
 		}
 	}
 }

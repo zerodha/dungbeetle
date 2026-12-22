@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"io"
 	"strings"
 	"testing"
 )
@@ -42,28 +43,32 @@ func TestRejectLongTableName(t *testing.T) {
 	}
 }
 
-// varcharConn is a stub driver connection whose queries return no rows and a single VARCHAR column.
-type varcharConn struct{ driver.Conn }
-
-func (c varcharConn) Connect(context.Context) (driver.Conn, error) { return c, nil }
-func (c varcharConn) Driver() driver.Driver                        { return nil }
-func (c varcharConn) Close() error                                 { return nil }
-func (c varcharConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
-	return varcharRows{}, nil
+// typedConn is a stub driver connection whose queries return no rows and one column for each of the given types.
+type typedConn struct {
+	driver.Conn
+	types typedRows
 }
 
-type varcharRows struct{ driver.Rows }
+func (c typedConn) Connect(context.Context) (driver.Conn, error) { return c, nil }
+func (c typedConn) Driver() driver.Driver                        { return nil }
+func (c typedConn) Close() error                                 { return nil }
+func (c typedConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return c.types, nil
+}
 
-func (varcharRows) Columns() []string                     { return []string{"remarks"} }
-func (varcharRows) Close() error                          { return nil }
-func (varcharRows) ColumnTypeDatabaseTypeName(int) string { return "VARCHAR" }
+type typedRows []string
 
-// VARCHAR columns can be longer than any fixed length picked for the results table.
-func TestVarcharColumnHasNoLengthLimit(t *testing.T) {
-	db := sql.OpenDB(varcharConn{})
+func (r typedRows) Columns() []string                       { return r }
+func (r typedRows) Close() error                            { return nil }
+func (r typedRows) Next([]driver.Value) error               { return io.EOF }
+func (r typedRows) ColumnTypeDatabaseTypeName(i int) string { return r[i] }
+
+func columnTypes(t *testing.T, types ...string) []*sql.ColumnType {
+	t.Helper()
+	db := sql.OpenDB(typedConn{types: types})
 	defer db.Close()
 
-	rows, err := db.Query("SELECT remarks")
+	rows, err := db.Query("SELECT 1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +78,31 @@ func TestVarcharColumnHasNoLengthLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return colTypes
+}
 
+// VARCHAR columns can be longer than any fixed length picked for the results table.
+func TestVarcharColumnHasNoLengthLimit(t *testing.T) {
+	colTypes := columnTypes(t, "VARCHAR")
 	for _, dbType := range []string{dbTypePostgres, dbTypeMysql} {
 		s := &SqlDB{opt: Opt{DBType: dbType}}
 		got := s.createTableSchema([]string{"remarks"}, colTypes).createTable
 		if want := s.quoteIdentifier("remarks") + " TEXT"; !strings.Contains(got, want) {
 			t.Errorf("%s: got %q, want it to contain %q", dbType, got, want)
+		}
+	}
+}
+
+func TestUnsignedAndBoolColumns(t *testing.T) {
+	colTypes := columnTypes(t, "UNSIGNED TINYINT", "UNSIGNED SMALLINT", "UNSIGNED MEDIUMINT", "UNSIGNED INT", "UNSIGNED BIGINT", "BOOL")
+	for _, tc := range []struct{ db, want string }{
+		{dbTypeMysql, "(`a` BIGINT,`b` BIGINT,`c` BIGINT,`d` BIGINT,`e` BIGINT UNSIGNED,`f` BOOLEAN)"},
+		{dbTypePostgres, `("a" BIGINT,"b" BIGINT,"c" BIGINT,"d" BIGINT,"e" DECIMAL,"f" BOOLEAN)`},
+	} {
+		s := &SqlDB{opt: Opt{DBType: tc.db}}
+		got := s.createTableSchema([]string{"a", "b", "c", "d", "e", "f"}, colTypes).createTable
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %s, want it to contain %s", tc.db, got, tc.want)
 		}
 	}
 }

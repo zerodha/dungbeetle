@@ -261,8 +261,15 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 	for i := 0; i < len(cols); i++ {
 		typ = colTypes[i].DatabaseTypeName()
 		switch typ {
-		case "INT2", "INT4", "INT8", "TINYINT", "SMALLINT", "INT", "MEDIUMINT", "BIGINT":
+		case "INT2", "INT4", "INT8", "TINYINT", "SMALLINT", "INT", "MEDIUMINT", "BIGINT",
+			"UNSIGNED TINYINT", "UNSIGNED SMALLINT", "UNSIGNED MEDIUMINT", "UNSIGNED INT":
 			typ = "BIGINT"
+		case "UNSIGNED BIGINT":
+			if s.opt.DBType == dbTypeMysql {
+				typ = "BIGINT UNSIGNED"
+			} else {
+				typ = "DECIMAL"
+			}
 		case "FLOAT4", "FLOAT8", "FLOAT", "DOUBLE":
 			typ = "DECIMAL"
 		case "DECIMAL", "NUMERIC":
@@ -277,7 +284,7 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 			typ = "TIMESTAMP"
 		case "DATE":
 			typ = "DATE"
-		case "BOOLEAN":
+		case "BOOL", "BOOLEAN":
 			typ = "BOOLEAN"
 		case "JSON", "JSONB":
 			if s.opt.DBType == dbTypePostgres {

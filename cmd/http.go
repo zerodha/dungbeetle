@@ -180,7 +180,7 @@ func (a *Handlers) sendResponse(w http.ResponseWriter, data interface{}) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	out, err := json.Marshal(models.HTTPResp{Status: "success", Data: data})
 	if err != nil {
-		a.log.Error("could marshal response", "error", err)
+		a.log.Error("could not marshal response", "error", err)
 		a.sendErrorResponse(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}

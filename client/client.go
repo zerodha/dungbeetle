@@ -111,7 +111,7 @@ func (c *Client) PostJobGroup(jobs models.GroupReq) (models.GroupResp, error) {
 	return out, err
 }
 
-// GetGroupStatus fetches the status of a group of job.
+// GetGroupStatus fetches the status of a group of jobs.
 func (c *Client) GetGroupStatus(groupID string) (models.GroupStatusResp, error) {
 	var out models.GroupStatusResp
 	err := c.doHTTPReq(http.MethodGet,

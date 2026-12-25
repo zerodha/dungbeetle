@@ -35,7 +35,7 @@ type JobStatusResp struct {
 	Error string `json:"error"`
 }
 
-// GroupReq represents a Jobrequest group.
+// GroupReq represents a job request group.
 type GroupReq struct {
 	GroupID string   `json:"group_id"`
 	Jobs    []JobReq `json:"jobs"`

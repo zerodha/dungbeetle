@@ -455,6 +455,12 @@ func (co *Core) initQueue() (*tasqueue.Server, error) {
 		)
 
 		err := qs.RegisterTask(string(name), func(b []byte, jctx tasqueue.JobCtx) (err error) {
+			// tasqueue retries every failed attempt, including canceled ones.
+			// If the last attempt was canceled, don't run the query again.
+			if jctx.Meta.PrevErr == errJobCanceled.Error() {
+				return errJobCanceled
+			}
+
 			running.Inc()
 			defer func() {
 				running.Dec()
@@ -491,6 +497,10 @@ func (co *Core) initQueue() (*tasqueue.Server, error) {
 			start := time.Now()
 			count, err = co.execJob(jctx.Meta.ID, name, args.DB, time.Duration(args.TTL)*time.Second, args.Args, query)
 			execTime.UpdateDuration(start)
+			if errors.Is(err, errJobCanceled) {
+				// Return this as-is. The check on PrevErr above relies on it.
+				return errJobCanceled
+			}
 			if err != nil {
 				return fmt.Errorf("could not execute job : %w", err)
 			}
@@ -514,8 +524,10 @@ var errJobCanceled = errors.New("the job was canceled")
 // execJob executes an SQL statement job and inserts the results into the result backend.
 func (co *Core) execJob(jobID, taskName, dbName string, ttl time.Duration, args []interface{}, task Task) (int64, error) {
 	// If the job's deleted, stop.
-	if _, err := co.GetJobStatus(jobID); err != nil {
+	if _, err := co.q.GetJob(context.Background(), jobID); errors.Is(err, tasqueue.ErrNotFound) {
 		return 0, errJobCanceled
+	} else if err != nil {
+		return 0, fmt.Errorf("error fetching job: %w", err)
 	}
 
 	// Execute the query.
@@ -560,7 +572,13 @@ func (co *Core) execJob(jobID, taskName, dbName string, ttl time.Duration, args 
 	defer rows.Close()
 
 	// Write the results to the results backend.
-	return co.writeResults(jobID, task, ttl, rows)
+	n, err := co.writeResults(jobID, task, ttl, rows)
+	if err != nil && ctx.Err() != nil {
+		// Canceled while the rows were being read.
+		return n, errJobCanceled
+	}
+
+	return n, err
 }
 
 // writeResults writes results from an SQL query to a result backend.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -80,5 +81,75 @@ func TestVarcharColumnHasNoLengthLimit(t *testing.T) {
 		if want := s.quoteIdentifier("remarks") + " TEXT"; !strings.Contains(got, want) {
 			t.Errorf("%s: got %q, want it to contain %q", dbType, got, want)
 		}
+	}
+}
+
+// Refuse a second connection immediately instead of hanging the test on a
+// saturated pool. database/sql can reuse the first connection after Commit.
+type singleConn struct {
+	driver.Conn
+	opened    bool
+	commits   int
+	rollbacks int
+}
+
+func (c *singleConn) Connect(context.Context) (driver.Conn, error) {
+	if c.opened {
+		return nil, errors.New("result writer requested a second connection")
+	}
+	c.opened = true
+	return c, nil
+}
+func (*singleConn) Driver() driver.Driver       { return nil }
+func (*singleConn) Close() error                { return nil }
+func (c *singleConn) Begin() (driver.Tx, error) { return c, nil }
+func (c *singleConn) Commit() error             { c.commits++; return nil }
+func (c *singleConn) Rollback() error           { c.rollbacks++; return nil }
+func (*singleConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	return driver.RowsAffected(1), nil
+}
+
+func TestResultWriterReusesConnection(t *testing.T) {
+	conn := &singleConn{}
+	db := sql.OpenDB(conn)
+	defer db.Close()
+	backend, err := NewSQLBackend(db, Opt{DBType: dbTypePostgres}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols := []string{"answer"}
+	for _, job := range []string{"empty", "populated", "aborted"} {
+		w, err := backend.NewResultSet(job, "sample", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !w.IsColTypesRegistered() {
+			if err := w.RegisterColTypes(cols, []*sql.ColumnType{{}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.WriteCols(cols); err != nil {
+			w.Close()
+			t.Fatal(err)
+		}
+		if job != "empty" {
+			if err := w.WriteRow([]any{"42"}); err != nil {
+				w.Close()
+				t.Fatal(err)
+			}
+		}
+		if job != "aborted" {
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.Close()
+		if db.Stats().InUse != 0 {
+			t.Fatalf("%s retained a connection", job)
+		}
+	}
+	// Three table creations, two completed row transactions, one abandoned.
+	if conn.commits != 5 || conn.rollbacks != 1 {
+		t.Fatalf("got %d commits and %d rollbacks", conn.commits, conn.rollbacks)
 	}
 }

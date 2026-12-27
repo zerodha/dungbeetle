@@ -4,8 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
+
+	_ "github.com/lib/pq"
 )
 
 func TestQuoteIdentifier(t *testing.T) {
@@ -80,5 +85,46 @@ func TestVarcharColumnHasNoLengthLimit(t *testing.T) {
 		if want := s.quoteIdentifier("remarks") + " TEXT"; !strings.Contains(got, want) {
 			t.Errorf("%s: got %q, want it to contain %q", dbType, got, want)
 		}
+	}
+}
+
+// TestNewResultSetDoesNotHoldAConnection pins the sequencing that stalled jobs
+// when the result pool is capped at max_active = 1: the result set must not
+// occupy a pool connection before it has a row to write, otherwise WriteCols
+// asks the same pool for a second connection and the writer waits forever.
+// See zerodha/dungbeetle#96.
+func TestNewResultSetDoesNotHoldAConnection(t *testing.T) {
+	// sql.Open does not dial, so no server is needed to exercise the ordering.
+	db, err := sql.Open("postgres", "postgres://user:pass@127.0.0.1:1/db?sslmode=disable")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	s := &SqlDB{
+		db:              db,
+		opt:             Opt{DBType: dbTypePostgres, ResultsTable: "results_%s"},
+		resTableSchemas: make(map[string]insertSchema),
+		logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	rs, err := s.NewResultSet("job1", "task1", time.Hour)
+	if err != nil {
+		t.Fatalf("new result set: %v", err)
+	}
+	defer rs.Close()
+
+	w, ok := rs.(*SQLDBResultSet)
+	if !ok {
+		t.Fatalf("unexpected result set type %T", rs)
+	}
+	if w.tx != nil {
+		t.Fatalf("NewResultSet opened a row transaction, so it holds a pool connection before any row is written")
+	}
+
+	// Flushing a result set that never received a row must be a no-op, not a
+	// panic on a nil transaction.
+	if err := w.Flush(); err != nil {
+		t.Fatalf("flush without rows: %v", err)
 	}
 }

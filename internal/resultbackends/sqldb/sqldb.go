@@ -94,17 +94,15 @@ func (s *SqlDB) NewResultSet(jobID, taskName string, ttl time.Duration) (models.
 		return nil, errors.New("results table name exceeds 63 bytes")
 	}
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-
+	// The row transaction is opened lazily, on the first WriteRow. Opening it
+	// here held a pool connection for the whole life of the result set, and
+	// WriteCols then asked the same pool for a second one for its DDL, which
+	// never completes when the result pool is capped at a single connection.
 	return &SQLDBResultSet{
 		jobID:    jobID,
 		taskName: taskName,
 		backend:  s,
 		tbl:      tbl,
-		tx:       tx,
 	}, nil
 }
 
@@ -208,13 +206,38 @@ func (w *SQLDBResultSet) WriteRow(row []interface{}) error {
 		return fmt.Errorf("column types for '%s' have not been registered", w.taskName)
 	}
 
+	if err := w.beginTx(); err != nil {
+		return err
+	}
+
 	_, err := w.tx.Exec(strings.Replace(rSchema.insertRow, "%s", w.backend.quoteIdentifier(w.tbl), 1), row...)
 
 	return err
 }
 
+// beginTx opens the row transaction on first use.
+func (w *SQLDBResultSet) beginTx() error {
+	if w.tx != nil {
+		return nil
+	}
+
+	tx, err := w.backend.db.Begin()
+	if err != nil {
+		return err
+	}
+
+	w.tx = tx
+
+	return nil
+}
+
 // Flush flushes the rows written into the sqlDB pipe.
 func (w *SQLDBResultSet) Flush() error {
+	// No row was written, so there is no row transaction to commit.
+	if w.tx == nil {
+		return nil
+	}
+
 	err := w.tx.Commit()
 	if err != nil {
 		return err

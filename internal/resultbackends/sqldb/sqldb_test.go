@@ -82,3 +82,101 @@ func TestVarcharColumnHasNoLengthLimit(t *testing.T) {
 		}
 	}
 }
+
+// alignmentConn is a stub driver connection whose query returns columns of
+// mixed types, for the column-ordering tests.
+type alignmentConn struct{ driver.Conn }
+
+func (c alignmentConn) Connect(context.Context) (driver.Conn, error) { return c, nil }
+func (c alignmentConn) Driver() driver.Driver                        { return nil }
+func (c alignmentConn) Close() error                                 { return nil }
+func (c alignmentConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return alignmentRows{}, nil
+}
+
+var (
+	alignmentCols  = []string{"note", "created_at", "count", "active", "payload"}
+	alignmentTypes = []string{"VARCHAR", "TIMESTAMP", "INT8", "BOOLEAN", "JSONB"}
+)
+
+type alignmentRows struct{ driver.Rows }
+
+func (alignmentRows) Columns() []string                       { return alignmentCols }
+func (alignmentRows) Close() error                            { return nil }
+func (alignmentRows) ColumnTypeDatabaseTypeName(i int) string { return alignmentTypes[i] }
+
+func alignmentColumnTypes(t *testing.T) []*sql.ColumnType {
+	t.Helper()
+
+	db := sql.OpenDB(alignmentConn{})
+	t.Cleanup(func() { db.Close() })
+
+	rows, err := db.Query("SELECT note, created_at, count, active, payload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rows.Close() })
+
+	colTypes, err := rows.ColumnTypes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return colTypes
+}
+
+// assertColumnOrder fails unless every column in want appears in table, in the
+// given order.
+func assertColumnOrder(t *testing.T, table string, want []string) {
+	t.Helper()
+
+	prev := -1
+	for _, col := range want {
+		idx := strings.Index(table, col)
+		if idx < 0 {
+			t.Fatalf("%q missing from %q", col, table)
+		}
+		if idx < prev {
+			t.Fatalf("%q is out of order in %q", col, table)
+		}
+		prev = idx
+	}
+}
+
+// Postgres pads a row so every column starts on its alignment boundary, so the
+// result table puts the wide fixed-width columns first and the variable-length
+// ones last (#64).
+func TestPostgresCreateTableOrdersColumnsByAlignment(t *testing.T) {
+	s := &SqlDB{opt: Opt{DBType: dbTypePostgres}}
+	schema := s.createTableSchema(alignmentCols, alignmentColumnTypes(t))
+
+	// Columns of the same width keep the query's order, so the two 8-byte
+	// columns stay as they were.
+	assertColumnOrder(t, schema.createTable, []string{
+		`"created_at" TIMESTAMP`,
+		`"count" BIGINT`,
+		`"active" BOOLEAN`,
+		`"note" TEXT`,
+		`"payload" JSONB`,
+	})
+
+	// The INSERT names its columns, so it keeps the query's order.
+	if want := `("note","created_at","count","active","payload")`; !strings.Contains(schema.insertRow, want) {
+		t.Errorf("insert lost the query order: %s", schema.insertRow)
+	}
+}
+
+// MySQL's row formats don't gain from column ordering, so its result tables
+// keep the query's order (#64).
+func TestMysqlCreateTableKeepsColumnOrder(t *testing.T) {
+	s := &SqlDB{opt: Opt{DBType: dbTypeMysql}}
+	schema := s.createTableSchema(alignmentCols, alignmentColumnTypes(t))
+
+	assertColumnOrder(t, schema.createTable, []string{
+		"`note` TEXT",
+		"`created_at` TIMESTAMP",
+		"`count` BIGINT",
+		"`active` BOOLEAN",
+		"`payload` JSON",
+	})
+}

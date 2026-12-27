@@ -176,11 +176,9 @@ func (w *SQLDBResultSet) WriteCols(cols []string) error {
 		return fmt.Errorf("column types for '%s' have not been registered", w.taskName)
 	}
 
-	// Create the results table.
-	tx, err := w.backend.db.Begin()
-	if err != nil {
-		return err
-	}
+	// Use the transaction opened by NewResultSet for the table. Holding
+	// that connection while waiting for another can exhaust the pool.
+	tx := w.tx
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(strings.Replace(rSchema.dropTable, "%s", w.backend.quoteIdentifier(w.tbl), 1)); err != nil {
@@ -194,6 +192,13 @@ func (w *SQLDBResultSet) WriteCols(cols []string) error {
 		return err
 	}
 
+	// Start a separate transaction for rows, even for an empty result.
+	rowsTx, err := w.backend.db.Begin()
+	if err != nil {
+		return err
+	}
+	w.tx = rowsTx
+	w.colsWritten = true
 	return nil
 }
 

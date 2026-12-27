@@ -583,15 +583,16 @@ func (co *Core) writeResults(jobID string, task Task, ttl time.Duration, rows *s
 	}
 	numCols := len(cols)
 
-	// If the column types for this particular taskName
-	// have not been registered, do it.
+	// Register the column types when the result writer needs them.
 	if !w.IsColTypesRegistered() {
 		colTypes, err := rows.ColumnTypes()
 		if err != nil {
 			return numRows, err
 		}
 
-		w.RegisterColTypes(cols, colTypes)
+		if err := w.RegisterColTypes(cols, colTypes); err != nil {
+			return numRows, err
+		}
 	}
 
 	// Write the results columns / headers.

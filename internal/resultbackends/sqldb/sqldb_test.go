@@ -82,3 +82,31 @@ func TestVarcharColumnHasNoLengthLimit(t *testing.T) {
 		}
 	}
 }
+
+// Two source databases can return different column orders for the same task.
+// A result set must register its own columns rather than reuse another job's
+// schema, including when both jobs are active at once.
+func TestColTypesRegisteredPerResultSet(t *testing.T) {
+	backend, err := NewSQLBackend(nil, Opt{DBType: dbTypePostgres}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &SQLDBResultSet{backend: backend, taskName: "sales"}
+	second := &SQLDBResultSet{backend: backend, taskName: "sales"}
+	types := []*sql.ColumnType{{}, {}}
+	if err := first.RegisterColTypes([]string{"credit", "debit"}, types); err != nil {
+		t.Fatal(err)
+	}
+	if second.IsColTypesRegistered() {
+		t.Fatal("second job reused first job's schema")
+	}
+	if err := second.RegisterColTypes([]string{"debit", "credit"}, types); err != nil {
+		t.Fatal(err)
+	}
+	if !first.IsColTypesRegistered() || !second.IsColTypesRegistered() {
+		t.Fatal("both jobs must retain their own registrations")
+	}
+	if err := first.RegisterColTypes([]string{"credit", "debit"}, types); err == nil {
+		t.Fatal("accepted duplicate registration within one job")
+	}
+}

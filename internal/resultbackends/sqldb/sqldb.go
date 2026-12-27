@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/zerodha/dungbeetle/v2/models"
@@ -33,12 +32,6 @@ type SqlDB struct {
 	db     *sql.DB
 	opt    Opt
 	logger *slog.Logger
-
-	// The result schemas (CREATE TABLE ...) are dynamically
-	// generated everytime queries are executed based on their result columns.
-	// They're cached here so as to avoid repetetive generation.
-	resTableSchemas map[string]insertSchema
-	schemaMutex     sync.RWMutex
 }
 
 // SQLDBResultSet represents a writer that saves results
@@ -47,8 +40,7 @@ type SQLDBResultSet struct {
 	jobID       string
 	taskName    string
 	colsWritten bool
-	cols        []string
-	rows        [][]byte
+	schema      *insertSchema
 	tx          *sql.Tx
 	tbl         string
 
@@ -66,11 +58,9 @@ type insertSchema struct {
 // NewSQLBackend returns a new sqlDB result backend instance.
 func NewSQLBackend(db *sql.DB, opt Opt, lo *slog.Logger) (*SqlDB, error) {
 	s := SqlDB{
-		db:              db,
-		opt:             opt,
-		resTableSchemas: make(map[string]insertSchema),
-		schemaMutex:     sync.RWMutex{},
-		logger:          lo,
+		db:     db,
+		opt:    opt,
+		logger: lo,
 	}
 
 	// Config.
@@ -108,55 +98,22 @@ func (s *SqlDB) NewResultSet(jobID, taskName string, ttl time.Duration) (models.
 	}, nil
 }
 
-// RegisterColTypes registers the column types of a particular taskName's result set.
-// Internally, it translates sql types into the simpler sqlDB (SQLite 3) types,
-// creates a CREATE TABLE() schema for the results table with the structure of the
-// particular taskName, and caches it be used for every subsequent result db creation
-// and population. This should only be called once for each kind of taskName.
+// RegisterColTypes derives the SQL schema from the columns returned by this job.
+// A task can execute on different source databases or against a changed schema;
+// using another job's column order or types can silently corrupt results.
 func (w *SQLDBResultSet) RegisterColTypes(cols []string, colTypes []*sql.ColumnType) error {
 	if w.IsColTypesRegistered() {
 		return errors.New("column types are already registered")
 	}
 
-	w.cols = make([]string, len(cols))
-	copy(w.cols, cols)
-
-	// Create the insert statement.
-	// INSERT INTO xxx (col1, col2...) VALUES.
-	var (
-		colNameHolder = make([]string, len(cols))
-		colValHolder  = make([]string, len(cols))
-	)
-	for i := range w.cols {
-		colNameHolder[i] = fmt.Sprintf(`"%s"`, w.cols[i])
-
-		// This will be filled by the driver.
-		if w.backend.opt.DBType == dbTypePostgres {
-			// Postgres placeholders are $1, $2 ...
-			colValHolder[i] = fmt.Sprintf("$%d", i+1)
-		} else {
-			colValHolder[i] = "?"
-		}
-	}
-
-	ins := fmt.Sprintf(`INSERT INTO "%%s" (%s) `, strings.Join(colNameHolder, ","))
-	ins += fmt.Sprintf("VALUES (%s)", strings.Join(colValHolder, ","))
-
-	w.backend.schemaMutex.Lock()
-	w.backend.resTableSchemas[w.taskName] = w.backend.createTableSchema(cols, colTypes)
-	w.backend.schemaMutex.Unlock()
-
+	schema := w.backend.createTableSchema(cols, colTypes)
+	w.schema = &schema
 	return nil
 }
 
-// IsColTypesRegistered checks whether the column types for a particular taskName's
-// structure is registered in the backend.
+// IsColTypesRegistered reports whether this result set has a schema.
 func (w *SQLDBResultSet) IsColTypesRegistered() bool {
-	w.backend.schemaMutex.RLock()
-	_, ok := w.backend.resTableSchemas[w.taskName]
-	w.backend.schemaMutex.RUnlock()
-
-	return ok
+	return w.schema != nil
 }
 
 // WriteCols writes the column (headers) of a result set to the backend.
@@ -168,11 +125,8 @@ func (w *SQLDBResultSet) WriteCols(cols []string) error {
 		return fmt.Errorf("columns for '%s' are already written", w.taskName)
 	}
 
-	w.backend.schemaMutex.RLock()
-	rSchema, ok := w.backend.resTableSchemas[w.taskName]
-	w.backend.schemaMutex.RUnlock()
-
-	if !ok {
+	rSchema := w.schema
+	if rSchema == nil {
 		return fmt.Errorf("column types for '%s' have not been registered", w.taskName)
 	}
 
@@ -200,11 +154,8 @@ func (w *SQLDBResultSet) WriteCols(cols []string) error {
 // WriteRow writes an individual row from a result set to the backend.
 // Internally, it INSERT()s the given row into the sqlDB results table.
 func (w *SQLDBResultSet) WriteRow(row []interface{}) error {
-	w.backend.schemaMutex.RLock()
-	rSchema, ok := w.backend.resTableSchemas[w.taskName]
-	w.backend.schemaMutex.RUnlock()
-
-	if !ok {
+	rSchema := w.schema
+	if rSchema == nil {
 		return fmt.Errorf("column types for '%s' have not been registered", w.taskName)
 	}
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -254,6 +255,7 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 
 	var (
 		fields   = make([]string, len(cols))
+		ranks    = make([]int, len(cols))
 		typ      string
 		unlogged string
 	)
@@ -299,6 +301,29 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 		}
 
 		fields[i] = fmt.Sprintf("%s %s", s.quoteIdentifier(cols[i]), typ)
+		ranks[i] = columnAlignmentRank(typ)
+	}
+
+	// Postgres stores a row as its columns in order, padded so that each column
+	// starts on its alignment boundary, so a row of BIGINT, TEXT, BOOLEAN, TEXT
+	// wastes more space than one of BIGINT, BOOLEAN, TEXT, TEXT. Order the
+	// columns from the widest alignment to the narrowest, with the
+	// variable-length types last, to remove that padding (#64). MySQL's row
+	// formats don't benefit from it, so its column order is left alone. The
+	// INSERT below names its columns, so it does not depend on this order.
+	if s.opt.DBType == dbTypePostgres {
+		order := make([]int, len(fields))
+		for i := range order {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(a, b int) bool { return ranks[order[a]] > ranks[order[b]] })
+
+		ordered := make([]string, len(fields))
+		for i, idx := range order {
+			ordered[i] = fields[idx]
+		}
+
+		fields = ordered
 	}
 
 	// If the DB is Postgres, optionally create an "unlogged" table that disables
@@ -315,6 +340,26 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 			strings.Join(colNameHolder, ","),
 			strings.Join(colValHolder, ",")),
 	}
+}
+
+// columnAlignmentRank returns the alignment Postgres uses for a column type in
+// bytes, or 0 for the variable-length types, which are placed last. Types are
+// matched on their base name so a trailing NOT NULL doesn't change the rank.
+func columnAlignmentRank(typ string) int {
+	base := strings.TrimSuffix(typ, " NOT NULL")
+
+	switch base {
+	case "BIGINT", "TIMESTAMP", "TIMESTAMPTZ", "DOUBLE PRECISION":
+		return 8
+	case "INTEGER", "INT4", "DATE", "REAL":
+		return 4
+	case "SMALLINT", "INT2":
+		return 2
+	case "BOOLEAN":
+		return 1
+	}
+
+	return 0
 }
 
 // quoteIdentifier quotes an identifier (table or column name) based on the database type

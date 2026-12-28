@@ -114,8 +114,17 @@ func (co *Core) NewJob(j models.JobReq, taskName string) (models.JobResp, error)
 		TaskName: sig.Task,
 		Queue:    sig.Opts.Queue,
 		Retries:  int(sig.Opts.MaxRetries),
-		ETA:      &sig.Opts.ETA,
+		ETA:      etaPtr(sig.Opts.ETA),
 	}, nil
+}
+
+// etaPtr returns nil for a zero ETA so that it is serialized as null
+// instead of the zero time.
+func etaPtr(eta time.Time) *time.Time {
+	if eta.IsZero() {
+		return nil
+	}
+	return &eta
 }
 
 func (co *Core) NewJobGroup(req models.GroupReq) (models.GroupResp, error) {
@@ -152,7 +161,7 @@ func (co *Core) NewJobGroup(req models.GroupReq) (models.GroupResp, error) {
 			TaskName: r.Task,
 			Queue:    r.Opts.Queue,
 			Retries:  int(r.Opts.MaxRetries),
-			ETA:      &r.Opts.ETA,
+			ETA:      etaPtr(r.Opts.ETA),
 		}
 	}
 

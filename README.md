@@ -59,7 +59,7 @@ A job is an instance of a task that has been queued to run. Each job has an ID t
 An application polls with the job ID to check if results are ready for consumption.
 
 #### Results
-The results from an SQL query job are written to a result backend (MySQL or Postgres) from where they can be further read or queried. This is configured in the configuration file. The results from a job are written to a new table named after that job, where schema of the results table is automatically generated from the results of the original SQL query. All fields are transformed into one of these types `BIGINT, DECIMAL, TIMESTAMP, DATE, BOOLEAN, TEXT`.
+The results from an SQL query job are written to a result backend (MySQL or Postgres) from where they can be further read or queried. This is configured in the configuration file. The results from a job are written to a new table named after that job, where schema of the results table is automatically generated from the results of the original SQL query. All fields are transformed into one of these types `BIGINT, DECIMAL, TIMESTAMP, DATETIME (MySQL only), DATE, BOOLEAN, TEXT`.
 
 
 ## Installation

@@ -274,7 +274,13 @@ func (s *SqlDB) createTableSchema(cols []string, colTypes []*sql.ColumnType) ins
 				}
 			}
 		case "TIMESTAMP", "DATETIME":
-			typ = "TIMESTAMP"
+			// MySQL's TIMESTAMP only holds 1970 to 2038, so DATETIME stays as it is.
+			if s.opt.DBType != dbTypeMysql {
+				typ = "TIMESTAMP"
+			} else if _, scale, ok := colTypes[i].DecimalSize(); ok && scale > 0 && scale <= 6 {
+				// Both default to whole seconds. Preserve the source's fractional seconds.
+				typ = fmt.Sprintf("%s(%d)", typ, scale)
+			}
 		case "DATE":
 			typ = "DATE"
 		case "BOOLEAN":

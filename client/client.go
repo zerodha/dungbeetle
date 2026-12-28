@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/kalbhor/tasqueue/v2"
 	"github.com/zerodha/dungbeetle/v2/models"
@@ -180,19 +181,32 @@ func (c *Client) doHTTPReq(method, rURI string, reqBody interface{}, headers htt
 		return fmt.Errorf("error reading response: %v", err)
 	}
 
+	// A non-200 response is reported before the body is decoded into obj. A proxy
+	// or gateway in front of DungBeetle answers with HTML or plain text, and
+	// "invalid character '<' looking for beginning of value" hides the status the
+	// caller actually needs.
+	if r.StatusCode != http.StatusOK {
+		var resp models.HTTPResp
+		if err := json.Unmarshal(body, &resp); err == nil && resp.Message != "" {
+			return fmt.Errorf("%d: %s", r.StatusCode, resp.Message)
+		}
+
+		snippet := strings.TrimSpace(string(body))
+		if len(snippet) > 200 {
+			snippet = snippet[:200] + "..."
+		}
+		if snippet != "" {
+			return fmt.Errorf("%d %s: %s", r.StatusCode, http.StatusText(r.StatusCode), snippet)
+		}
+
+		return fmt.Errorf("%d %s", r.StatusCode, http.StatusText(r.StatusCode))
+	}
+
 	// Unmarshal the JSON body into the given container.
 	var resp models.HTTPResp
 	resp.Data = obj
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return fmt.Errorf("error unmarshaling JSON response: %v", err)
-	}
-
-	// If the response is non 200, unmarshal the error message.
-	if r.StatusCode != http.StatusOK {
-		if err := json.Unmarshal(body, &resp); err != nil {
-			return fmt.Errorf("error unmarshaling JSON response: %v", err)
-		}
-		return fmt.Errorf("%d: %s", r.StatusCode, resp.Message)
 	}
 
 	return nil

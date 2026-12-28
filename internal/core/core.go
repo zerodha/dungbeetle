@@ -355,8 +355,14 @@ func (co *Core) makeJob(j models.JobReq, taskName string) (tasqueue.Job, error) 
 			return tasqueue.Job{}, fmt.Errorf("error fetching job status (id='%s')", j.JobID)
 		}
 
-		if msg.Status == tasqueue.StatusProcessing || msg.Status == tasqueue.StatusRetrying {
-			return tasqueue.Job{}, fmt.Errorf("job '%s' is already running", j.JobID)
+		// A job that exists in any state other than a terminal one is still live:
+		// it is queued, running, or waiting to retry. Enqueueing it again would
+		// put a second message in the queue for the same job ID, so both runs
+		// would share one state key and one result set, and a cancel would only
+		// stop one of them. Terminal states are the same ones CancelJob treats
+		// as complete.
+		if err == nil && msg.Status != tasqueue.StatusDone && msg.Status != tasqueue.StatusFailed {
+			return tasqueue.Job{}, fmt.Errorf("job '%s' already exists in a non-terminal state (%s)", j.JobID, msg.Status)
 		}
 	} else {
 		// Generate an ID when none is provided.
